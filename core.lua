@@ -1,16 +1,16 @@
 -- ===========================================================================
--- WarmemeLoot - nucleo
+-- WarmaneLoot - nucleo
 -- Gestor de botin de jefe para maestro despojador en bandas random:
 -- captura los drops, los deja pendientes y permite repartirlos al final
 -- con tiradas MS / OS / libre y control de entrega.
 -- Cliente 3.3.5a (Interface 30300), locale esES. Sin dependencias.
 -- ===========================================================================
-WarmemeLoot = WarmemeLoot or {}
-local WL = WarmemeLoot
+WarmaneLoot = WarmaneLoot or {}
+local WL = WarmaneLoot
 
-WL.VERSION = "0.4.0"
+WL.VERSION = "0.4.1"
 WL.DATA_VERSION = 1
-WL.PREFIJO = "|cff3fc18eWarmemeLoot|r "
+WL.PREFIJO = "|cff3fc18eWarmaneLoot|r "
 WL.MAX_HISTORY = 500
 WL.TRADE_WINDOW = 7200   -- 2 horas de ventana de intercambio en WotLK
 WL.MAX_LIST = 120        -- filas maximas que se dibujan en cada lista
@@ -87,8 +87,8 @@ local function backfill(db)
 end
 
 function WL.InitDB()
-    WarmemeLootDB = WarmemeLootDB or {}
-    local db = WarmemeLootDB
+    WarmaneLootDB = WarmaneLootDB or {}
+    local db = WarmaneLootDB
     backfill(db)
     WL.db = db
     return db
@@ -458,7 +458,7 @@ end
 function WL.SendAddon(msg)
     if not WL.InGroup() then return end
     local chan = WL.InRaid() and "RAID" or "PARTY"
-    local ok = pcall(SendAddonMessage, "WarmemeLoot", msg, chan)
+    local ok = pcall(SendAddonMessage, "WarmaneLoot", msg, chan)
     if not ok then
         WL.Print("Could not send addon message")
     end
@@ -509,7 +509,7 @@ local function parseMSChat(text, author)
 end
 
 local function onChatAddon(prefix, msg, channel, sender)
-    if prefix ~= "WarmemeLoot" or type(msg) ~= "string" then return end
+    if prefix ~= "WarmaneLoot" or type(msg) ~= "string" then return end
     sender = WL.CleanName(sender or "")
     if msg == "MSQ" then
         if sender ~= "" and WL.PlayerKey(sender) ~= WL.PlayerKey(WL.Me()) then
@@ -796,7 +796,7 @@ end
 local function sendAddonRaw(msg)
     if not WL.InGroup() then return false end
     local chan = WL.InRaid() and "RAID" or "PARTY"
-    local ok = pcall(SendAddonMessage, "WarmemeLoot", msg, chan)
+    local ok = pcall(SendAddonMessage, "WarmaneLoot", msg, chan)
     return ok and true or false
 end
 
@@ -1581,7 +1581,7 @@ ev:RegisterEvent("ADDON_LOADED")
 ev:SetScript("OnEvent", function(self, event, ...)
     local a1, a2, a3, a4 = ...
     if event == "ADDON_LOADED" then
-        if a1 == "WarmemeLoot" then
+        if a1 == "WarmaneLoot" then
             WL.InitDB()
             WL.syncEpoch = tostring(floor(time())) .. "-" .. tostring(math.random(1000, 9999))
             WL.syncRev = 0
@@ -1609,7 +1609,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
             self:RegisterEvent("PARTY_MEMBERS_CHANGED")
             self:RegisterEvent("PLAYER_ENTERING_WORLD")
             self:RegisterEvent("PARTY_LOOT_METHOD_CHANGED")
-            pcall(RegisterAddonMessagePrefix, "WarmemeLoot")
+            pcall(RegisterAddonMessagePrefix, "WarmaneLoot")
             if WL.CreateMinimapButton then WL.CreateMinimapButton() end
             WL.Print("loaded. Use /wl to open the panel.")
         end
@@ -1665,7 +1665,7 @@ end)
 -- ---------------------------------------------------------------------------
 local function printHelp()
     local lineas = {
-        "WarmemeLoot commands:",
+        "WarmaneLoot commands:",
         "  /wl - open or close the panel",
         "  /wl add [item] - add an item (link, ID or name)",
         "  /wl list - show pending items",
@@ -1693,9 +1693,9 @@ local function toBool(v)
     return nil
 end
 
-SLASH_WARMEMELOOT1 = "/wl"
-SLASH_WARMEMELOOT2 = "/wml"
-SlashCmdList["WARMEMELOOT"] = function(msg)
+SLASH_WARMANELOOT1 = "/wl"
+SLASH_WARMANELOOT2 = "/wml"
+SlashCmdList["WARMANELOOT"] = function(msg)
     local cmd, rest = string.match(msg or "", "^%s*(%S*)%s*(.-)%s*$")
     cmd = string.lower(cmd or "")
     rest = rest or ""

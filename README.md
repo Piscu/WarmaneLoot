@@ -1,6 +1,6 @@
-# WarmemeLoot 0.4.0
+# WarmaneLoot 0.4.1
 
-[![CI](https://github.com/Piscu/WarmemeLoot/actions/workflows/ci.yml/badge.svg)](https://github.com/Piscu/WarmemeLoot/actions/workflows/ci.yml)
+[![CI](https://github.com/Piscu/WarmaneLoot/actions/workflows/ci.yml/badge.svg)](https://github.com/Piscu/WarmaneLoot/actions/workflows/ci.yml)
 
 Addon for **World of Warcraft 3.3.5a (Interface 30300)** designed for random
 raids with a **master looter**: it captures boss drops, keeps them pending and
@@ -13,6 +13,13 @@ master looter and party leader are handled). It also works solo for testing.
 Since 0.4.0, **players who are not the master looter and have the addon see
 the drops, rolls, winners and deliveries live in a read-only viewer panel**,
 synchronized by the master looter over raid/party addon messages.
+
+> **Rename (0.4.1):** the addon was previously misspelled `WarmemeLoot`. The
+> folder, `.toc`, namespace, addon-message prefix and SavedVariables are now
+> `WarmaneLoot` / `WarmaneLootDB`. Remove the old `WarmemeLoot` folder and
+> install `WarmaneLoot`; the old SavedVariables file is not loaded automatically
+> (settings start fresh, and all group members must use the new version for
+> viewer sync to work).
 
 > Status: offline-validated with a Lua 5.1 syntax check and an automated
 > harness (core sync protocol plus UI viewer/master states with stubs). It has
@@ -35,7 +42,7 @@ synchronized by the master looter over raid/party addon messages.
   - **MS** tab listing every party/raid member with their declared MS or
     "Missing". Click a player to set their MS manually.
   - **Ask group for MS** button (`/wl ms`): announces in raid/party and sends an
-    addon message. Players with WarmemeLoot get a spec selector popup; players
+    addon message. Players with WarmaneLoot get a spec selector popup; players
     without the addon can whisper `ms <spec>` (e.g. `ms fury`, `ms holy`,
     `ms resto`). English and Spanish spec names/aliases are accepted.
   - MS is shown next to every `/roll`, in the Assign menu and in History.
@@ -50,14 +57,14 @@ synchronized by the master looter over raid/party addon messages.
 - **Graphical interface:** movable panel, tabs, buttons, options panel, add-item
   dialog (paste link/ID/name or drag an item from your bag), MS popup, and a
   minimap button (compatible with MinimapHub). Position and data persist in
-  `WarmemeLootDB`.
+  `WarmaneLootDB`.
 - **Viewer mode for non-master looters (0.4.0):**
   - If you are in a group but **not** the master looter, the panel becomes
     read-only and shows a **VIEWER** badge (`VIEWER · synced with <ML>`,
     `VIEWER · waiting for <ML>...`, or `VIEWER · no master looter`).
   - The master looter (with the addon) automatically broadcasts a compact
     snapshot of the pending items, live rolls, winners, group MS and the last
-    40 delivered items using chunked `WarmemeLoot` addon messages on the RAID
+    40 delivered items using chunked `WarmaneLoot` addon messages on the RAID
     or PARTY channel. Snapshots are re-sent when state changes and on request
     from observers; a small heartbeat lets observers detect missed updates.
   - **Pending** tab: synced drops with boss/zone, current state (`Pending`,
@@ -73,18 +80,18 @@ synchronized by the master looter over raid/party addon messages.
     history); `/wl add`, `/wl history clear` and `/wl ms` (ask) are also
     blocked so a viewer cannot modify the loot state.
   - Works in raids and 5-man parties. Both the master looter and the viewer
-    need WarmemeLoot; if the master looter does not have the addon, viewers
+    need WarmaneLoot; if the master looter does not have the addon, viewers
     stay in the waiting state and only see the regular chat/raid warnings.
-  - Synced viewer data is kept in memory (not saved in `WarmemeLootDB`); it is
+  - Synced viewer data is kept in memory (not saved in `WarmaneLootDB`); it is
     refreshed on login, group/roster/loot-method changes, when opening the
     panel, when the ML broadcasts a change, or when a heartbeat detects a
     newer revision.
 
 ## Installation
 
-Folder `Interface/AddOns/WarmemeLoot/` with:
+Folder `Interface/AddOns/WarmaneLoot/` with:
 
-- `WarmemeLoot.toc`
+- `WarmaneLoot.toc`
 - `core.lua`
 - `ui.lua`
 
@@ -101,7 +108,7 @@ Folder `Interface/AddOns/WarmemeLoot/` with:
 
 **As a group member (viewer):**
 
-1. Join the raid/party with WarmemeLoot enabled. When the master looter also
+1. Join the raid/party with WarmaneLoot enabled. When the master looter also
    has the addon, the badge changes to `VIEWER · synced with <name>`.
 2. Open `/wl`: **Pending** shows the drops and their state/rolls/winners,
    **History** shows who received each delivered item, and **MS** shows the
@@ -138,7 +145,7 @@ shortcuts. Spanish aliases are also accepted.
 - BoP items can only be traded for 2 hours after being looted; the addon warns
   with a countdown but cannot extend that window.
 - Viewer sync requires the master looter (and the viewer) to have
-  WarmemeLoot. Without the addon on the ML side, viewers only see the normal
+  WarmaneLoot. Without the addon on the ML side, viewers only see the normal
   chat/raid warnings.
 - Viewer snapshots are capped for addon-message size: up to 120 pending items,
   the last 40 deliveries and the current group MS. Pending items are split into
@@ -151,7 +158,7 @@ shortcuts. Spanish aliases are also accepted.
 
 ## Sync protocol (v1)
 
-All sync messages use the registered prefix `WarmemeLoot` on `RAID` (or
+All sync messages use the registered prefix `WarmaneLoot` on `RAID` (or
 `PARTY` in a 5-man group):
 
 - `REQ` — an observer asks the master looter for the current snapshot.
@@ -175,7 +182,7 @@ and runs the offline harness using `lupa` (see `requirements-dev.txt`).
 
 ```bash
 pip install -r requirements-dev.txt
-python tests/harness_warmemeloot.py
+python tests/harness_warmaneloot.py
 ```
 
 The harness loads `core.lua` with WoW API stubs, simulates a master looter and

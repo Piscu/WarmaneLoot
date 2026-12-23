@@ -1,10 +1,10 @@
 -- ===========================================================================
--- WarmemeLoot - interfaz
+-- WarmaneLoot - interfaz
 -- Panel de botin pendiente, tiradas e historial, mas boton de minimapa.
 -- Solo FrameXML nativo de 3.3.5a: CreateFrame, SetBackdrop, FontStrings,
 -- UIPanelButtonTemplate, UICheckButtonTemplate, UIPanelScrollFrameTemplate.
 -- ===========================================================================
-local WL = WarmemeLoot
+local WL = WarmaneLoot
 local UI = WL.UI or {}
 WL.UI = UI
 
@@ -76,7 +76,7 @@ end
 function UI.Create()
     if UI.frame then return end
 
-    local f = CreateFrame("Frame", "WarmemeLootFrame", UIParent)
+    local f = CreateFrame("Frame", "WarmaneLootFrame", UIParent)
     UI.frame = f
     f:SetWidth(FRAME_W)
     f:SetHeight(FRAME_H)
@@ -107,7 +107,7 @@ function UI.Create()
     else
         f:SetPoint("CENTER")
     end
-    tinsert(UISpecialFrames, "WarmemeLootFrame")
+    tinsert(UISpecialFrames, "WarmaneLootFrame")
     f:SetScript("OnHide", function()
         if UI.optionsPanel then UI.optionsPanel:Hide() end
     end)
@@ -116,7 +116,7 @@ function UI.Create()
     close:SetPoint("TOPRIGHT", -6, -6)
     close:SetScript("OnClick", function() f:Hide() end)
 
-    local title = makeLabel(f, "GameFontNormalLarge", "WarmemeLoot")
+    local title = makeLabel(f, "GameFontNormalLarge", "WarmaneLoot")
     title:SetPoint("TOPLEFT", 24, -14)
     setColor(title, COLOR_TITLE)
     local subtitle = makeLabel(f, "GameFontHighlightSmall", "Boss loot manager · viewers see drops, rolls and winners live")
@@ -163,7 +163,7 @@ function UI.Create()
     end)
 
     -- Lista con scroll
-    local scroll = CreateFrame("ScrollFrame", "WarmemeLootScroll", f, "UIPanelScrollFrameTemplate")
+    local scroll = CreateFrame("ScrollFrame", "WarmaneLootScroll", f, "UIPanelScrollFrameTemplate")
     UI.scroll = scroll
     scroll:SetPoint("TOPLEFT", 22, -94)
     scroll:SetWidth(LIST_W)
@@ -359,9 +359,9 @@ function UI.Create()
     end)
 
     -- Menu desplegable para asignar jugador
-    local dd = CreateFrame("Frame", "WarmemeLootAssignMenu", UIParent, "UIDropDownMenuTemplate")
+    local dd = CreateFrame("Frame", "WarmaneLootAssignMenu", UIParent, "UIDropDownMenuTemplate")
     UI.assignMenu = dd
-    local sd = CreateFrame("Frame", "WarmemeLootSpecMenu", UIParent, "UIDropDownMenuTemplate")
+    local sd = CreateFrame("Frame", "WarmaneLootSpecMenu", UIParent, "UIDropDownMenuTemplate")
     UI.specMenu = sd
 
     -- Panel de opciones (superpuesto)
@@ -879,7 +879,7 @@ end
 -- ---------------------------------------------------------------------------
 function UI.CreateSpecPopup()
     if UI.specPopup then return UI.specPopup end
-    local p = CreateFrame("Frame", "WarmemeLootSpecFrame", UIParent)
+    local p = CreateFrame("Frame", "WarmaneLootSpecFrame", UIParent)
     UI.specPopup = p
     p:SetWidth(340)
     p:SetHeight(240)
@@ -899,7 +899,7 @@ function UI.CreateSpecPopup()
     p:RegisterForDrag("LeftButton")
     p:SetScript("OnDragStart", function(self) self:StartMoving() end)
     p:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-    tinsert(UISpecialFrames, "WarmemeLootSpecFrame")
+    tinsert(UISpecialFrames, "WarmaneLootSpecFrame")
 
     local title = makeLabel(p, "GameFontNormalLarge", "Your MS (Main Spec)")
     title:SetPoint("TOPLEFT", 20, -16)
@@ -954,7 +954,7 @@ end
 
 function UI.ConfirmClearHistory()
     if type(StaticPopupDialogs) == "table" and type(StaticPopup_Show) == "function" then
-        StaticPopupDialogs["WARMEMELOOT_CLEAR_HISTORY"] = {
+        StaticPopupDialogs["WARMANELOOT_CLEAR_HISTORY"] = {
             text = "Clear the delivery history?",
             button1 = YES or "Yes",
             button2 = NO or "No",
@@ -964,7 +964,7 @@ function UI.ConfirmClearHistory()
             hideOnEscape = true,
             preferredIndex = 3,
         }
-        StaticPopup_Show("WARMEMELOOT_CLEAR_HISTORY")
+        StaticPopup_Show("WARMANELOOT_CLEAR_HISTORY")
     else
         WL.ClearHistory()
     end
@@ -1016,20 +1016,20 @@ function UI.CreateOptions()
         return cb
     end
 
-    UI.optCapture = makeCheck("WarmemeLootOptCapture", -58, "Automatically capture boss loot when opening a corpse as master looter",
+    UI.optCapture = makeCheck("WarmaneLootOptCapture", -58, "Automatically capture boss loot when opening a corpse as master looter",
         nil,
         function(v) WL.db.capture = v end)
-    UI.optSound = makeCheck("WarmemeLootOptSound", -92, "Roll notification sound",
+    UI.optSound = makeCheck("WarmaneLootOptSound", -92, "Roll notification sound",
         nil,
         function(v) WL.db.sound = v end)
-    UI.optMinimap = makeCheck("WarmemeLootOptMinimap", -126, "Show minimap button",
+    UI.optMinimap = makeCheck("WarmaneLootOptMinimap", -126, "Show minimap button",
         nil,
         function(v)
             WL.db.showMinimap = v
             if WL.UpdateMinimapButton then WL.UpdateMinimapButton() end
         end)
 
-    UI.optRequireMS = makeCheck("WarmemeLootOptRequireMS", -160, "On MS rolls, ignore /roll from players with no MS declared",
+    UI.optRequireMS = makeCheck("WarmaneLootOptRequireMS", -160, "On MS rolls, ignore /roll from players with no MS declared",
         nil,
         function(v) WL.db.requireMS = v end)
 
@@ -1096,7 +1096,7 @@ end
 
 function UI.CreateAddDialog()
     if UI.addDialog then return UI.addDialog end
-    local p = CreateFrame("Frame", "WarmemeLootAddFrame", UIParent)
+    local p = CreateFrame("Frame", "WarmaneLootAddFrame", UIParent)
     UI.addDialog = p
     p:SetWidth(430)
     p:SetHeight(190)
@@ -1116,7 +1116,7 @@ function UI.CreateAddDialog()
     p:RegisterForDrag("LeftButton")
     p:SetScript("OnDragStart", function(self) self:StartMoving() end)
     p:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-    tinsert(UISpecialFrames, "WarmemeLootAddFrame")
+    tinsert(UISpecialFrames, "WarmaneLootAddFrame")
 
     local title = makeLabel(p, "GameFontNormalLarge", "Add item")
     title:SetPoint("TOPLEFT", 20, -16)
@@ -1125,7 +1125,7 @@ function UI.CreateAddDialog()
     hint:SetPoint("TOPLEFT", 20, -38)
     setColor(hint, COLOR_SUAVE)
 
-    local edit = CreateFrame("EditBox", "WarmemeLootAddEdit", p, "InputBoxTemplate")
+    local edit = CreateFrame("EditBox", "WarmaneLootAddEdit", p, "InputBoxTemplate")
     UI.addEdit = edit
     edit:SetWidth(380)
     edit:SetHeight(24)
@@ -1215,7 +1215,7 @@ function WL.CreateMinimapButton()
         WL.UpdateMinimapButton()
         return
     end
-    local b = CreateFrame("Button", "WarmemeLootMinimapButton", Minimap)
+    local b = CreateFrame("Button", "WarmaneLootMinimapButton", Minimap)
     WL.minimapButton = b
     b:SetWidth(32)
     b:SetHeight(32)
@@ -1269,7 +1269,7 @@ function WL.CreateMinimapButton()
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:ClearLines()
-        GameTooltip:AddLine("WarmemeLoot", 1.0, 0.82, 0.0)
+        GameTooltip:AddLine("WarmaneLoot", 1.0, 0.82, 0.0)
         GameTooltip:AddLine("Click: open or close the panel", 1, 1, 1)
         GameTooltip:AddLine("Drag to move the button", 0.7, 0.7, 0.7)
         GameTooltip:Show()

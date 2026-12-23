@@ -33,4 +33,4 @@ jobs:
           PY
 
       - name: Run offline harness
-        run: python tests/harness_warmemeloot.py
+        run: python tests/harness_warmaneloot.py

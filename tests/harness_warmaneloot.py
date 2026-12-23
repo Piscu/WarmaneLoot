@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Offline harness for WarmemeLoot 0.4.0 (core sync / viewer mode).
+# Offline harness for WarmaneLoot 0.4.0 (core sync / viewer mode).
 # Loads core.lua with Lua 5.1 (lupa) and WoW API stubs, then simulates a
 # master looter and an observer (viewer) exchanging addon messages.
 import os
@@ -178,12 +178,12 @@ core_path = os.path.join(here, '..', 'core.lua').replace('\\', '/')
 rt.eval('loadfile')(core_path)()
 
 rt.execute(r'''
-assert(WarmemeLoot, "WarmemeLoot namespace not loaded")
-WL = WarmemeLoot
+assert(WarmaneLoot, "WarmaneLoot namespace not loaded")
+WL = WarmaneLoot
 if not WL.RefreshUI then WL.RefreshUI = function() end end
 local ev = FRAMES[1]
 assert(ev and ev.scripts.OnEvent, "event frame missing")
-ev.scripts.OnEvent(ev, "ADDON_LOADED", "WarmemeLoot")
+ev.scripts.OnEvent(ev, "ADDON_LOADED", "WarmaneLoot")
 assert(WL.db and WL.db.pending and WL.db.history, "DB not initialised")
 
 -- 1. Master looter starts in a 2-player raid and builds local state
@@ -282,7 +282,7 @@ assert(#mlMsgs >= 1, "ML did not send any sync message")
 assert(#mlMsgs >= 2, "snapshot should be split in several chunks for this test")
 for i = 1, #mlMsgs do
     local m = mlMsgs[i]
-    assert(m.prefix == "WarmemeLoot" and m.chan == "RAID")
+    assert(m.prefix == "WarmaneLoot" and m.chan == "RAID")
     assert(type(m.msg) == "string" and #m.msg <= 255, "addon message too long: " .. #m.msg)
     assert(string.sub(m.msg, 1, 2) == "D1", "expected data chunk, got " .. tostring(string.sub(m.msg, 1, 2)))
 end
@@ -442,8 +442,8 @@ ui_path = os.path.join(here, '..', 'ui.lua').replace('\\', '/')
 rt.eval('loadfile')(ui_path)()
 
 rt.execute(r'''
-UI = WarmemeLoot.UI
-assert(type(WarmemeLoot.RefreshUI) == "function")
+UI = WarmaneLoot.UI
+assert(type(WarmaneLoot.RefreshUI) == "function")
 assert(type(WL.CreateMinimapButton) == "function")
 
 local function uiEntry(id, state, extra)
@@ -568,5 +568,5 @@ assert(UI.btnAssign._disabled == false and UI.btnAdd._disabled == false)
 assert(UI.summary._text:find("Pending: 1", 1, true) ~= nil, tostring(UI.summary._text))
 print("OK  master looter UI keeps full controls")
 
-print("ALL WARMEMELOOT ASSERTIONS PASSED")
+print("ALL WARMANELOOT ASSERTIONS PASSED")
 ''')
