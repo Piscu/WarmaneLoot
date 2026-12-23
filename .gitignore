@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.7z
+*.zip
+*.log
+Thumbs.db
+Desktop.ini
+.DS_Store

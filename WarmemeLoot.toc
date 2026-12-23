@@ -1,0 +1,11 @@
+## Interface: 30300
+## Title: WarmemeLoot
+## Notes: Boss loot manager for master looter in random raids: captures boss drops, keeps them pending, asks each player for their MS and runs MS/OS/free rolls at the end of the raid.
+## Author: PISCU (CoRe Legacy)
+## Version: 0.3.6
+## SavedVariables: WarmemeLootDB
+## X-Category: Interface Enhancements
+## IconTexture: Interface\Icons\INV_Misc_Bag_10
+
+core.lua
+ui.lua
