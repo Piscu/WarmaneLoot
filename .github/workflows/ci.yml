@@ -31,3 +31,6 @@ jobs:
                   raise SystemExit(f"Syntax error in {path}: {result[1]}")
               print(f"OK {path}")
           PY
+
+      - name: Run offline harness
+        run: python tests/harness_warmemeloot.py

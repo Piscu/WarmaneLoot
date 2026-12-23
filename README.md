@@ -1,4 +1,4 @@
-# WarmemeLoot 0.3.6
+# WarmemeLoot 0.4.0
 
 [![CI](https://github.com/Piscu/WarmemeLoot/actions/workflows/ci.yml/badge.svg)](https://github.com/Piscu/WarmemeLoot/actions/workflows/ci.yml)
 
@@ -10,8 +10,13 @@ players do not leave right after getting their item.
 It works in **raids and 5-man parties** (party channel, party roster, party
 master looter and party leader are handled). It also works solo for testing.
 
-> Status: offline-validated for Lua 5.1 syntax. It has not been fully tested
-> in the live client yet.
+Since 0.4.0, **players who are not the master looter and have the addon see
+the drops, rolls, winners and deliveries live in a read-only viewer panel**,
+synchronized by the master looter over raid/party addon messages.
+
+> Status: offline-validated with a Lua 5.1 syntax check and an automated
+> harness (core sync protocol plus UI viewer/master states with stubs). It has
+> not been fully tested in the live client yet.
 > To test: `/console scriptErrors 1`, `/reload`, open with `/wl`.
 
 ## Features
@@ -46,6 +51,34 @@ master looter and party leader are handled). It also works solo for testing.
   dialog (paste link/ID/name or drag an item from your bag), MS popup, and a
   minimap button (compatible with MinimapHub). Position and data persist in
   `WarmemeLootDB`.
+- **Viewer mode for non-master looters (0.4.0):**
+  - If you are in a group but **not** the master looter, the panel becomes
+    read-only and shows a **VIEWER** badge (`VIEWER · synced with <ML>`,
+    `VIEWER · waiting for <ML>...`, or `VIEWER · no master looter`).
+  - The master looter (with the addon) automatically broadcasts a compact
+    snapshot of the pending items, live rolls, winners, group MS and the last
+    40 delivered items using chunked `WarmemeLoot` addon messages on the RAID
+    or PARTY channel. Snapshots are re-sent when state changes and on request
+    from observers; a small heartbeat lets observers detect missed updates.
+  - **Pending** tab: synced drops with boss/zone, current state (`Pending`,
+    `Rolling`, `Winner: <name>`), live roll lists with MS tags and countdowns,
+    and the winner with the winning roll.
+  - **History** tab: synced deliveries with the player who received each item,
+    boss, mode, MS and date (hover a row for the full tooltip).
+  - **MS** tab: synced MS for the group; a viewer can set their own MS with
+    **Set my MS** or `/wl ms <spec>`, which is sent to the master looter as
+    before. Changing other players' MS is restricted to the master looter.
+  - All loot-management actions are disabled for viewers (Roll MS/OS/Free,
+    Cancel, Resolve, Assign, Mark delivered, Reopen, Add item, Ask MS, Clear
+    history); `/wl add`, `/wl history clear` and `/wl ms` (ask) are also
+    blocked so a viewer cannot modify the loot state.
+  - Works in raids and 5-man parties. Both the master looter and the viewer
+    need WarmemeLoot; if the master looter does not have the addon, viewers
+    stay in the waiting state and only see the regular chat/raid warnings.
+  - Synced viewer data is kept in memory (not saved in `WarmemeLootDB`); it is
+    refreshed on login, group/roster/loot-method changes, when opening the
+    panel, when the ML broadcasts a change, or when a heartbeat detects a
+    newer revision.
 
 ## Installation
 
@@ -57,12 +90,23 @@ Folder `Interface/AddOns/WarmemeLoot/` with:
 
 ## Quick use
 
+**As master looter:**
+
 1. Join the raid/party and make sure you are master looter.
 2. Ask for MS from the **MS** tab (or the **Ask MS** bottom button).
 3. Open each boss as usual: items appear under **Pending**.
 4. At the end of the raid select an item and press **Roll MS**, **Roll OS** or
    **Roll Free** (or **Assign...** to pick a winner manually).
 5. Hand over the item (trade or direct assignment) and it moves to **History**.
+
+**As a group member (viewer):**
+
+1. Join the raid/party with WarmemeLoot enabled. When the master looter also
+   has the addon, the badge changes to `VIEWER · synced with <name>`.
+2. Open `/wl`: **Pending** shows the drops and their state/rolls/winners,
+   **History** shows who received each delivered item, and **MS** shows the
+   synced MS table. The management buttons are disabled on purpose.
+3. Use **Set my MS** (or `/wl ms <spec>`) if the master looter asks for MS.
 
 ## Commands
 
@@ -93,29 +137,62 @@ shortcuts. Spanish aliases are also accepted.
   distribution and records.
 - BoP items can only be traded for 2 hours after being looted; the addon warns
   with a countdown but cannot extend that window.
+- Viewer sync requires the master looter (and the viewer) to have
+  WarmemeLoot. Without the addon on the ML side, viewers only see the normal
+  chat/raid warnings.
+- Viewer snapshots are capped for addon-message size: up to 120 pending items,
+  the last 40 deliveries and the current group MS. Pending items are split into
+  chunks of 200 bytes (under the 255-byte addon message limit) and sent at a
+  paced rate (about 6-7 chunks per second); very large lists take a few seconds
+  to arrive.
+- Viewer data is in memory only and resets on `/reload`; it is requested again
+  automatically. Custom viewer edits (MS of other players, adding items,
+  clearing history) are intentionally blocked.
+
+## Sync protocol (v1)
+
+All sync messages use the registered prefix `WarmemeLoot` on `RAID` (or
+`PARTY` in a 5-man group):
+
+- `REQ` — an observer asks the master looter for the current snapshot.
+- `H1<FS><epoch><FS><rev>` — heartbeat sent by the ML every 8 seconds (epoch
+  identifies the ML session, rev increases on every state change). An observer
+  with no data or an older rev answers with `REQ` (throttled).
+- `D1<FS><epoch><FS><rev><FS><index><FS><total><FS><payload>` — snapshot chunk.
+  The payload is a compact `V1` record separated by control characters (`FS`,
+  `RS`, `GS`, `KV`) with pending items, history and MS; chunks are reassembled
+  by `epoch:rev` and applied only when complete and sent by the current master
+  looter. Incomplete buffers expire after 6 seconds and trigger a new `REQ`.
+
+`WL.EncodeSnapshot` / `WL.DecodeSnapshot`, `WL.SendSnapshotNow`,
+`WL.HandleSyncAddon` and `WL.UpdateSync` implement the protocol in `core.lua`.
 
 ## Development
 
 The addon is plain Lua 5.1 with no external libraries. GitHub Actions
 (`.github/workflows/ci.yml`) checks that every `.lua` file compiles with Lua 5.1
-using `lupa` (see `requirements-dev.txt`). There is no automated behavioral test
-suite yet; live client testing still needs to be done with
-`/console scriptErrors 1`.
-
-To run the same syntax check locally:
+and runs the offline harness using `lupa` (see `requirements-dev.txt`).
 
 ```bash
 pip install -r requirements-dev.txt
-python - <<'PY'
-from pathlib import Path
-from lupa.lua51 import LuaRuntime
-
-rt = LuaRuntime(unpack_returned_tuples=True)
-loadfile = rt.eval("loadfile")
-for path in sorted(Path(".").glob("*.lua")):
-    result = loadfile(str(path.resolve()))
-    if isinstance(result, tuple):
-        raise SystemExit(f"Syntax error in {path}: {result[1]}")
-    print(f"OK {path}")
-PY
+python tests/harness_warmemeloot.py
 ```
+
+The harness loads `core.lua` with WoW API stubs, simulates a master looter and
+an observer in a raid, and checks:
+
+- snapshot encode/decode round-trip (pending items, rolls, winners, history,
+  MS) and chunking under the 255-byte addon message limit;
+- observer snapshot application, sender validation (data from non-ML senders
+  is ignored), read-only guards and delivery/history updates;
+- incomplete snapshot expiry, `REQ` resync, `REQ` replies and heartbeat-driven
+  resyncs;
+- solo mode remains full master looter mode;
+- a UI phase (with widget stubs) that checks the viewer badge, read-only
+  buttons, roll/winner display, History/ MS tabs, waiting state and that the
+  master looter keeps full controls.
+
+Live client testing still needs to be done with `/console scriptErrors 1`;
+verify two clients in a party/raid: one master looter and one non-ML observer
+with the addon, checking drops, live rolls, winners, deliveries, `/reload`
+resync and reconnection.

@@ -8,12 +8,22 @@
 WarmemeLoot = WarmemeLoot or {}
 local WL = WarmemeLoot
 
-WL.VERSION = "0.3.6"
+WL.VERSION = "0.4.0"
 WL.DATA_VERSION = 1
 WL.PREFIJO = "|cff3fc18eWarmemeLoot|r "
 WL.MAX_HISTORY = 500
 WL.TRADE_WINDOW = 7200   -- 2 horas de ventana de intercambio en WotLK
 WL.MAX_LIST = 120        -- filas maximas que se dibujan en cada lista
+
+-- Sincronizacion con el maestro despojador (modo observador)
+WL.SYNC_TOP = string.char(5)  -- separador de campos de nivel superior
+WL.SYNC_FS = string.char(1)   -- separador de campos de registro / cabecera
+WL.SYNC_RS = string.char(2)   -- separador de registros
+WL.SYNC_GS = string.char(3)   -- separador de listas
+WL.SYNC_KV = string.char(4)   -- separador clave/valor
+WL.SYNC_CHUNK = 200           -- bytes utiles por mensaje aditivo (cabecera + trozo <= 255)
+WL.SYNC_MAX_CHUNKS = 250
+WL.SYNC_HISTORY = 40          -- ultimas entregas que se sincronizan
 
 local floor = math.floor
 local tinsert = table.insert
@@ -164,6 +174,27 @@ function WL.EsMaestroDespojador()
     local ml = WL.LootMasterName()
     if not ml then return false end
     return WL.PlayerKey(ml) == WL.PlayerKey(WL.Me())
+end
+
+-- True si estamos en grupo pero no somos el maestro despojador: el panel
+-- muestra los datos sincronizados por el ML en modo solo lectura.
+function WL.IsViewer()
+    if not WL.InGroup() then return false end
+    return not WL.EsMaestroDespojador()
+end
+
+function WL.GetVisiblePending()
+    if WL.IsViewer() then
+        return (WL.remote and WL.remote.pending) or {}
+    end
+    return (WL.db and WL.db.pending) or {}
+end
+
+function WL.GetVisibleHistory()
+    if WL.IsViewer() then
+        return (WL.remote and WL.remote.history) or {}
+    end
+    return (WL.db and WL.db.history) or {}
 end
 
 function WL.GetRoster()
@@ -342,9 +373,16 @@ function WL.ResolveSpecForClass(classToken, text)
 end
 
 function WL.GetPlayerMS(name)
+    local key = WL.PlayerKey(name)
+    if WL.remote and WL.remote.ms then
+        local ms = WL.remote.ms[key]
+        if ms then return ms end
+        if key ~= WL.PlayerKey(WL.Me()) then return nil end
+        -- Para tu propia MS, usa la guardada localmente hasta el proximo snapshot
+    end
     local db = WL.db
     if not db or not db.ms then return nil end
-    return db.ms[WL.PlayerKey(name)]
+    return db.ms[key]
 end
 
 function WL.SetPlayerMS(name, classToken, spec, silent)
@@ -352,7 +390,7 @@ function WL.SetPlayerMS(name, classToken, spec, silent)
     local key = WL.PlayerKey(name)
     if key == "" then return end
     classToken = classToken or WL.PlayerClass(name)
-    WL.db.ms[key] = {
+    local data = {
         specId = spec.id,
         nombre = spec.nombre,
         rol = spec.rol,
@@ -360,6 +398,11 @@ function WL.SetPlayerMS(name, classToken, spec, silent)
         t = time(),
         display = WL.CleanName(name),
     }
+    WL.db.ms[key] = data
+    if WL.remote and WL.remote.ms and WL.IsViewer() then
+        WL.remote.ms[key] = data
+    end
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     if not silent then
         WL.Print("MS for " .. WL.CleanName(name) .. ": " .. spec.nombre .. " (" .. spec.rol .. ")")
     end
@@ -368,7 +411,12 @@ end
 
 function WL.ClearPlayerMS(name)
     if type(name) ~= "string" then return end
-    WL.db.ms[WL.PlayerKey(name)] = nil
+    local key = WL.PlayerKey(name)
+    WL.db.ms[key] = nil
+    if WL.remote and WL.remote.ms and WL.IsViewer() then
+        WL.remote.ms[key] = nil
+    end
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.Print("MS cleared: " .. WL.CleanName(name))
     WL.RefreshUI()
 end
@@ -425,12 +473,17 @@ function WL.SetMyMS(spec)
 end
 
 function WL.AskMS()
+    if WL.IsViewer() then
+        WL.Print("Only the master looter can ask the group for MS")
+        return
+    end
     if not WL.InGroup() then
         WL.Print("You must be in a party or raid to ask for MS")
         return
     end
     local msg = string.format("State your MS: whisper \"ms <spec>\" to %s or type it in raid/party chat (e.g. ms fury, ms holy).", WL.Me())
     SendChatMessage(msg, WL.WarnChan())
+    WL.SendAddon("MSQ")
     WL.Print("Asking the group for MS...")
 end
 
@@ -472,6 +525,537 @@ local function onChatAddon(prefix, msg, channel, sender)
         if spec and sender ~= "" then
             WL.SetPlayerMS(sender, classToken, spec)
         end
+    elseif msg == "REQ" or string.sub(msg, 1, 2) == "D1" or string.sub(msg, 1, 2) == "H1" then
+        if WL.HandleSyncAddon then WL.HandleSyncAddon(msg, sender) end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Sincronizacion maestr@ despojador -> observadores
+-- ---------------------------------------------------------------------------
+WL.remote = nil       -- datos recibidos del ML (solo observadores)
+WL.syncIn = nil       -- trozos recibidos del snapshot en curso
+WL.syncQueue = nil    -- cola de envio de trozos (solo ML)
+WL.syncEpoch = nil
+WL.syncRev = 0
+WL.syncDirty = false
+WL.syncNextAt = 0
+WL.syncNextReq = nil
+WL.syncLastReq = 0
+WL.syncNextHeartbeat = 0
+WL.syncLastReply = 0
+
+local function syncSplit(s, sep)
+    local out, start = {}, 1
+    if type(s) ~= "string" then return out end
+    while true do
+        local i = string.find(s, sep, start, true)
+        if not i then
+            out[#out + 1] = string.sub(s, start)
+            break
+        end
+        out[#out + 1] = string.sub(s, start, i - 1)
+        start = i + #sep
+    end
+    return out
+end
+
+local function numStr(n)
+    if type(n) == "number" then return tostring(n) end
+    return ""
+end
+
+local function encodeRolls(rolls)
+    if type(rolls) ~= "table" then return "" end
+    local names = {}
+    for name in pairs(rolls) do names[#names + 1] = name end
+    table.sort(names)
+    local out = {}
+    for _, name in ipairs(names) do
+        out[#out + 1] = tostring(name) .. WL.SYNC_KV .. tostring(rolls[name])
+    end
+    return table.concat(out, WL.SYNC_GS)
+end
+
+local function decodeRolls(str)
+    local out = {}
+    if type(str) ~= "string" or str == "" then return out end
+    for _, pair in ipairs(syncSplit(str, WL.SYNC_GS)) do
+        local name, val = string.match(pair, "^(.-)" .. WL.SYNC_KV .. "(%d+)$")
+        if name and name ~= "" and val then out[name] = tonumber(val) end
+    end
+    return out
+end
+
+local function encodePending(e)
+    local f = {
+        tostring(e.id or ""),
+        tostring(e.link or ""),
+        tostring(e.name or ""),
+        tostring(e.quality or 1),
+        tostring(e.boss or ""),
+        tostring(e.zone or ""),
+        numStr(e.t),
+        numStr(e.tradeEnd),
+        tostring(e.state or "open"),
+        tostring(e.mode or ""),
+        tostring(e.winner or ""),
+        numStr(e.winRoll),
+        numStr(e.rollDeadline),
+        numStr(e.rollStarted),
+        e.rollTie and "1" or "",
+        encodeRolls(e.rolls),
+    }
+    return table.concat(f, WL.SYNC_FS)
+end
+
+local function decodePending(rec)
+    local f = syncSplit(rec, WL.SYNC_FS)
+    if #f < 16 then return nil end
+    local id = tonumber(f[1])
+    if not id then return nil end
+    local link = f[2] or ""
+    local name = f[3]
+    if not name or name == "" then name = string.match(link, "|h%[(.-)%]|h") or "?" end
+    local quality = tonumber(f[4]) or 1
+    local icon = "Interface\\Icons\\INV_Misc_QuestionMark"
+    if link ~= "" and GetItemInfo then
+        local ok, infoName, _, infoQuality, _, _, _, _, _, _, infoIcon = pcall(GetItemInfo, link)
+        if ok and infoName then
+            name = infoName
+            quality = tonumber(infoQuality) or quality
+            if infoIcon then icon = infoIcon end
+        end
+    end
+    local e = {
+        id = id,
+        link = link,
+        name = name,
+        quality = quality,
+        icon = icon,
+        boss = (f[5] ~= "" and f[5]) or "Desconocido",
+        zone = f[6] or "",
+        t = tonumber(f[7]),
+        tradeEnd = tonumber(f[8]),
+        state = (f[9] ~= "" and f[9]) or "open",
+        mode = (f[10] ~= "" and f[10]) or nil,
+        winner = (f[11] ~= "" and f[11]) or nil,
+        winRoll = tonumber(f[12]),
+        rollDeadline = tonumber(f[13]),
+        rollStarted = tonumber(f[14]),
+        rollTie = (f[15] == "1"),
+        rolls = decodeRolls(f[16]),
+    }
+    return e
+end
+
+local function encodeHistory(h)
+    local f = {
+        tostring(h.id or ""),
+        tostring(h.link or ""),
+        tostring(h.name or ""),
+        tostring(h.quality or 1),
+        tostring(h.player or ""),
+        tostring(h.boss or ""),
+        tostring(h.zone or ""),
+        numStr(h.t),
+        numStr(h.deliveredAt),
+        tostring(h.mode or ""),
+        numStr(h.roll),
+        tostring(h.ms or ""),
+    }
+    return table.concat(f, WL.SYNC_FS)
+end
+
+local function decodeHistory(rec)
+    local f = syncSplit(rec, WL.SYNC_FS)
+    if #f < 12 then return nil end
+    local id = tonumber(f[1])
+    if not id then return nil end
+    local link = f[2] or ""
+    local name = f[3]
+    if not name or name == "" then name = string.match(link, "|h%[(.-)%]|h") or "?" end
+    local quality = tonumber(f[4]) or 1
+    local icon = "Interface\\Icons\\INV_Misc_QuestionMark"
+    if link ~= "" and GetItemInfo then
+        local ok, infoName, _, infoQuality, _, _, _, _, _, _, infoIcon = pcall(GetItemInfo, link)
+        if ok and infoName then
+            name = infoName
+            quality = tonumber(infoQuality) or quality
+            if infoIcon then icon = infoIcon end
+        end
+    end
+    return {
+        id = id,
+        link = link,
+        name = name,
+        quality = quality,
+        icon = icon,
+        player = f[5] or "",
+        boss = (f[6] ~= "" and f[6]) or "Desconocido",
+        zone = f[7] or "",
+        t = tonumber(f[8]),
+        deliveredAt = tonumber(f[9]),
+        mode = (f[10] ~= "" and f[10]) or nil,
+        roll = tonumber(f[11]),
+        ms = (f[12] ~= "" and f[12]) or nil,
+    }
+end
+
+-- Serializa el estado completo que comparte el maestro despojador.
+function WL.EncodeSnapshot(db)
+    db = db or WL.db or {}
+    local pending = db.pending or {}
+    local history = db.history or {}
+    local pendingRecs = {}
+    local np = math.min(#pending, WL.MAX_LIST or 120)
+    for i = 1, np do
+        pendingRecs[#pendingRecs + 1] = encodePending(pending[i])
+    end
+    local historyRecs = {}
+    local nh = math.min(#history, WL.SYNC_HISTORY or 40)
+    for i = 1, nh do
+        historyRecs[#historyRecs + 1] = encodeHistory(history[i])
+    end
+    local msRecs = {}
+    if type(db.ms) == "table" then
+        local keys = {}
+        for key, info in pairs(db.ms) do
+            if type(info) == "table" and type(info.specId) == "string" then
+                keys[#keys + 1] = key
+            end
+        end
+        table.sort(keys)
+        for _, key in ipairs(keys) do
+            msRecs[#msRecs + 1] = tostring(key) .. WL.SYNC_KV .. tostring(db.ms[key].specId)
+        end
+    end
+    return table.concat({
+        "V1",
+        tostring(#pendingRecs), table.concat(pendingRecs, WL.SYNC_RS),
+        tostring(#historyRecs), table.concat(historyRecs, WL.SYNC_RS),
+        tostring(#msRecs), table.concat(msRecs, WL.SYNC_GS),
+        tostring(db.rollSeconds or 30),
+    }, WL.SYNC_TOP)
+end
+
+function WL.DecodeSnapshot(payload)
+    if type(payload) ~= "string" then return nil end
+    local f = syncSplit(payload, WL.SYNC_TOP)
+    if f[1] ~= "V1" then return nil end
+    local pc = tonumber(f[2]) or 0
+    local hc = tonumber(f[4]) or 0
+    local mc = tonumber(f[6]) or 0
+    local pending = {}
+    if pc > 0 and f[3] and f[3] ~= "" then
+        for _, rec in ipairs(syncSplit(f[3], WL.SYNC_RS)) do
+            local e = decodePending(rec)
+            if e then pending[#pending + 1] = e end
+        end
+    end
+    local history = {}
+    if hc > 0 and f[5] and f[5] ~= "" then
+        for _, rec in ipairs(syncSplit(f[5], WL.SYNC_RS)) do
+            local h = decodeHistory(rec)
+            if h then history[#history + 1] = h end
+        end
+    end
+    local ms = {}
+    if mc > 0 and f[7] and f[7] ~= "" then
+        for _, pair in ipairs(syncSplit(f[7], WL.SYNC_GS)) do
+            local key, specId = string.match(pair, "^(.-)" .. WL.SYNC_KV .. "([%w_]+)$")
+            if key and key ~= "" and specId then
+                local spec, classToken = WL.FindSpecById(specId)
+                if spec then
+                    ms[key] = {
+                        specId = specId,
+                        nombre = spec.nombre,
+                        rol = spec.rol,
+                        clase = classToken,
+                        t = 0,
+                        display = key,
+                    }
+                end
+            end
+        end
+    end
+    return {
+        pending = pending,
+        history = history,
+        ms = ms,
+        rollSeconds = tonumber(f[8]) or 30,
+    }
+end
+
+local function ensureSyncEpoch()
+    if not WL.syncEpoch then
+        WL.syncEpoch = tostring(floor(time())) .. "-" .. tostring(math.random(1000, 9999))
+    end
+end
+
+local function sendAddonRaw(msg)
+    if not WL.InGroup() then return false end
+    local chan = WL.InRaid() and "RAID" or "PARTY"
+    local ok = pcall(SendAddonMessage, "WarmemeLoot", msg, chan)
+    return ok and true or false
+end
+
+-- Marca el estado local como cambiado: el ML enviara un snapshot nuevo.
+function WL.MarkSyncDirty()
+    if not WL.db then return end
+    if not WL.InGroup() or not WL.EsMaestroDespojador() then return end
+    ensureSyncEpoch()
+    WL.syncRev = (WL.syncRev or 0) + 1
+    WL.syncDirty = true
+    WL.syncNextAt = GetTime() + 0.4
+end
+
+local function buildSyncChunks(epoch, rev, payload)
+    local total = math.max(1, math.ceil(#payload / WL.SYNC_CHUNK))
+    if total > WL.SYNC_MAX_CHUNKS then total = WL.SYNC_MAX_CHUNKS end
+    local msgs = {}
+    for i = 1, total do
+        local part = string.sub(payload, (i - 1) * WL.SYNC_CHUNK + 1, i * WL.SYNC_CHUNK)
+        msgs[i] = "D1" .. WL.SYNC_FS .. tostring(epoch) .. WL.SYNC_FS .. tostring(rev)
+            .. WL.SYNC_FS .. tostring(i) .. WL.SYNC_FS .. tostring(total) .. WL.SYNC_FS .. part
+    end
+    return msgs
+end
+
+-- Construye y encola un snapshot completo (solo ML en grupo).
+function WL.SendSnapshotNow()
+    if not (WL.db and WL.InGroup() and WL.EsMaestroDespojador()) then return end
+    ensureSyncEpoch()
+    if (WL.syncRev or 0) < 1 then WL.syncRev = 1 end
+    local payload = WL.EncodeSnapshot(WL.db)
+    local msgs = buildSyncChunks(WL.syncEpoch, WL.syncRev, payload)
+    WL.syncQueue = { msgs = msgs, index = 1, nextAt = GetTime(), fails = 0 }
+    WL.syncDirty = false
+end
+
+-- Pide al ML que reenvie el snapshot (solo observadores).
+function WL.RequestRemoteSync(delay)
+    if not WL.IsViewer() then return end
+    local now = GetTime()
+    local at = now + (delay or 0)
+    if not WL.syncNextReq or at < WL.syncNextReq then WL.syncNextReq = at end
+end
+
+function WL.ResetRemoteData()
+    WL.remote = nil
+    WL.syncIn = nil
+    WL.syncNextReq = nil
+    WL.syncLastReq = 0
+end
+
+function WL.OnGroupChanged()
+    if not WL.db then return end
+    local viewer = WL.IsViewer()
+    if viewer then
+        local ml = WL.LootMasterName()
+        if not ml then
+            WL.remote = nil
+            WL.syncIn = nil
+            WL.syncNextReq = nil
+        else
+            if WL.remote and WL.remote.ml and WL.PlayerKey(WL.remote.ml) ~= WL.PlayerKey(ml) then
+                WL.remote = nil
+            end
+            WL.syncIn = nil
+            WL.syncNextReq = GetTime() + 0.4
+        end
+    else
+        WL.remote = nil
+        WL.syncIn = nil
+        WL.syncNextReq = nil
+        if WL.InGroup() and WL.EsMaestroDespojador() then
+            WL.MarkSyncDirty()
+            WL.syncNextHeartbeat = 0
+        end
+    end
+    WL.RefreshUI()
+end
+
+local function isMLSender(sender)
+    if not WL.InGroup() then return false end
+    if WL.EsMaestroDespojador() then return false end
+    local ml = WL.LootMasterName()
+    if not ml or ml == "" then return false end
+    return WL.PlayerKey(ml) == WL.PlayerKey(sender)
+end
+
+local function handleHeartbeat(f, sender)
+    local epoch = f[2]
+    local rev = tonumber(f[3])
+    if not epoch or not rev then return end
+    if WL.remote and WL.remote.epoch == epoch and (WL.remote.rev or 0) >= rev then return end
+    WL.RequestRemoteSync(0)
+end
+
+local function handleDataChunk(msg, sender)
+    local fs = WL.SYNC_FS
+    if string.sub(msg, 1, 2) ~= "D1" or string.sub(msg, 3, 3) ~= fs then return end
+    local pos = 4
+    local function nextField()
+        local i = string.find(msg, fs, pos, true)
+        if not i then return nil end
+        local v = string.sub(msg, pos, i - 1)
+        pos = i + 1
+        return v
+    end
+    local epoch = nextField()
+    local rev = tonumber(nextField() or "")
+    local idx = tonumber(nextField() or "")
+    local total = tonumber(nextField() or "")
+    local chunk = string.sub(msg, pos)
+    if not epoch or not rev or not idx or not total then return end
+    if idx < 1 or total < 1 or total > WL.SYNC_MAX_CHUNKS or idx > total then return end
+    local session = epoch .. ":" .. tostring(rev)
+    local now = GetTime()
+    if idx == 1 then
+        WL.syncIn = {
+            session = session, epoch = epoch, rev = rev,
+            total = total, count = 1, nextIndex = 2,
+            parts = { [1] = chunk }, started = now,
+        }
+    else
+        local s = WL.syncIn
+        if not s or s.session ~= session then
+            WL.syncNextReq = now
+            return
+        end
+        if s.nextIndex ~= idx then
+            WL.syncIn = nil
+            WL.syncNextReq = now
+            return
+        end
+        s.parts[idx] = chunk
+        s.count = s.count + 1
+        s.nextIndex = idx + 1
+    end
+    local s = WL.syncIn
+    if s and s.session == session and s.count >= s.total then
+        local pieces = {}
+        for i = 1, s.total do pieces[i] = s.parts[i] or "" end
+        local payload = table.concat(pieces)
+        WL.syncIn = nil
+        if not isMLSender(sender) then return end
+        local data = WL.DecodeSnapshot(payload)
+        if not data then return end
+        local old = WL.remote
+        if old and old.ml and WL.PlayerKey(old.ml) == WL.PlayerKey(sender)
+            and old.epoch == epoch and (old.rev or 0) > rev then
+            return
+        end
+        WL.remote = {
+            ml = WL.CleanName(sender),
+            epoch = epoch,
+            rev = rev,
+            pending = data.pending,
+            history = data.history,
+            ms = data.ms,
+            rollSeconds = data.rollSeconds,
+            updatedAt = time(),
+        }
+        WL.syncNextReq = nil
+        WL.RefreshUI()
+    end
+end
+
+function WL.HandleSyncAddon(msg, sender)
+    if type(msg) ~= "string" then return end
+    if msg == "REQ" then
+        if WL.InGroup() and WL.EsMaestroDespojador() then
+            local now = GetTime()
+            if now - (WL.syncLastReply or 0) >= 0.6 then
+                WL.syncLastReply = now
+                WL.SendSnapshotNow()
+                WL.syncNextHeartbeat = now + 8
+            end
+        end
+        return
+    end
+    local tag = string.sub(msg, 1, 2)
+    if tag ~= "D1" and tag ~= "H1" then return end
+    if not isMLSender(sender) then return end
+    if tag == "H1" then
+        local f = syncSplit(msg, WL.SYNC_FS)
+        if f[1] == "H1" then handleHeartbeat(f, sender) end
+    else
+        handleDataChunk(msg, sender)
+    end
+end
+
+function WL.UpdateSync()
+    local now = GetTime()
+    if WL.IsViewer() then
+        local ml = WL.LootMasterName()
+        if not ml then
+            if WL.remote then WL.remote = nil end
+            WL.syncIn = nil
+            WL.syncNextReq = nil
+            return
+        end
+        if WL.remote and WL.remote.ml and WL.PlayerKey(WL.remote.ml) ~= WL.PlayerKey(ml) then
+            WL.remote = nil
+            WL.syncIn = nil
+        end
+        if WL.syncIn and (now - (WL.syncIn.started or 0)) > 6 then
+            WL.syncIn = nil
+            WL.syncNextReq = now
+        end
+        if not WL.syncNextReq then
+            if not WL.remote then WL.syncNextReq = now + 0.5 end
+        elseif now >= WL.syncNextReq then
+            if now - (WL.syncLastReq or 0) >= 1.6 then
+                WL.syncLastReq = now
+                sendAddonRaw("REQ")
+                if not WL.remote then
+                    WL.syncNextReq = now + 3
+                elseif WL.syncIn then
+                    WL.syncNextReq = now + 2
+                else
+                    WL.syncNextReq = nil
+                end
+            else
+                WL.syncNextReq = (WL.syncLastReq or 0) + 1.7
+            end
+        end
+        return
+    end
+    if WL.remote then WL.remote = nil end
+    if WL.syncIn then WL.syncIn = nil end
+    WL.syncNextReq = nil
+    if not WL.InGroup() or not WL.EsMaestroDespojador() then
+        WL.syncQueue = nil
+        WL.syncDirty = false
+        return
+    end
+    ensureSyncEpoch()
+    local q = WL.syncQueue
+    if q and now >= q.nextAt then
+        local msg = q.msgs[q.index]
+        if not msg then
+            WL.syncQueue = nil
+            WL.syncNextHeartbeat = now + 8
+        elseif sendAddonRaw(msg) then
+            q.index = q.index + 1
+            q.nextAt = now + 0.15
+            if q.index > #q.msgs then
+                WL.syncQueue = nil
+                WL.syncNextHeartbeat = now + 8
+            end
+        else
+            q.fails = (q.fails or 0) + 1
+            if q.fails >= 3 then WL.syncQueue = nil else q.nextAt = now + 0.5 end
+        end
+    end
+    if WL.syncDirty and now >= (WL.syncNextAt or 0) and not WL.syncQueue then
+        WL.SendSnapshotNow()
+    end
+    if not WL.syncQueue and now >= (WL.syncNextHeartbeat or 0) then
+        sendAddonRaw("H1" .. WL.SYNC_FS .. tostring(WL.syncEpoch) .. WL.SYNC_FS .. tostring(WL.syncRev or 1))
+        WL.syncNextHeartbeat = now + 8
     end
 end
 
@@ -558,6 +1142,10 @@ function WL.ResolveItem(itemRef)
 end
 
 function WL.AddItem(itemRef, silent)
+    if WL.IsViewer() then
+        WL.Print("Only the master looter can add items")
+        return nil
+    end
     local info = WL.ResolveItem(itemRef)
     if not info then
         WL.Print("Item not found: " .. tostring(itemRef))
@@ -581,6 +1169,7 @@ function WL.AddItem(itemRef, silent)
     if not silent then
         WL.Print("Added: " .. WL.Colorize(entry.name, WL.QualityColor(entry.quality)) .. " (pending)")
     end
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
     return entry
 end
@@ -648,7 +1237,10 @@ local function onLootOpened()
     for k, c in pairs(run) do
         if c > (seenCount[k] or 0) then seenCount[k] = c end
     end
-    if added then WL.RefreshUI() end
+    if added then
+        if WL.MarkSyncDirty then WL.MarkSyncDirty() end
+        WL.RefreshUI()
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -685,7 +1277,7 @@ local function playWarningSound()
 end
 
 function WL.StartRoll(entry, mode)
-    if not entry then return end
+    if not entry or WL.IsViewer() then return end
     if entry.state == "rolling" then
         WL.Print("A roll is already running for that item")
         return
@@ -714,11 +1306,12 @@ function WL.StartRoll(entry, mode)
     SendChatMessage(msg, WL.WarnChan())
     playWarningSound()
     WL.Print("Roll started: " .. WL.Colorize(entry.name, WL.QualityColor(entry.quality)) .. " (" .. modeLabel(mode) .. ")")
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
 end
 
 function WL.CancelRoll(entry, silent)
-    if not entry or entry.state ~= "rolling" then return end
+    if not entry or entry.state ~= "rolling" or WL.IsViewer() then return end
     entry.state = "open"
     entry.mode = nil
     entry.rolls = {}
@@ -730,11 +1323,12 @@ function WL.CancelRoll(entry, silent)
     entry.winRoll = nil
     if WL.activeRoll == entry then WL.activeRoll = nil end
     if not silent then WL.Print("Roll cancelled: " .. entry.link) end
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
 end
 
 function WL.ResolveRoll(entry)
-    if not entry or entry.state ~= "rolling" then return end
+    if not entry or entry.state ~= "rolling" or WL.IsViewer() then return end
     local list = WL.SortedRolls(entry)
     if #list == 0 then
         WL.CancelRoll(entry, true)
@@ -769,6 +1363,7 @@ function WL.ResolveRoll(entry)
         SendChatMessage(msg, WL.WarnChan())
         playWarningSound()
         WL.Print("Tie for " .. entry.name .. ": " .. table.concat(top, ", "))
+        if WL.MarkSyncDirty then WL.MarkSyncDirty() end
         WL.RefreshUI()
         return
     end
@@ -786,6 +1381,7 @@ function WL.ResolveRoll(entry)
     SendChatMessage(msg, WL.WarnChan())
     playWarningSound()
     WL.Print(string.format("Winner: %s with %d (%s) - %s", winner, best, modo, entry.link))
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
 end
 
@@ -817,6 +1413,7 @@ local function onSystem(text)
     if entry.rolls[who] then return end   -- solo la primera tirada de cada ronda
     entry.rolls[who] = roll
     WL.Print(string.format("%s roll: %s = %d", entry.mode == "OS" and "OS" or (entry.mode == "LIBRE" and "free" or "MS"), who, roll))
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
 end
 
@@ -824,7 +1421,7 @@ end
 -- Asignacion y entrega
 -- ---------------------------------------------------------------------------
 function WL.SetWinner(entry, name, silent)
-    if not entry or not name or name == "" then return end
+    if not entry or not name or name == "" or WL.IsViewer() then return end
     if entry.state == "rolling" then WL.CancelRoll(entry, true) end
     entry.winner = name
     entry.winRoll = nil
@@ -834,11 +1431,12 @@ function WL.SetWinner(entry, name, silent)
         playWarningSound()
         WL.Print("Assigned: " .. entry.link .. " -> " .. name)
     end
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
 end
 
 function WL.Deliver(entry, name, silent)
-    if not entry then return end
+    if not entry or WL.IsViewer() then return end
     name = name or entry.winner
     if not name or name == "" then
         WL.Print("Pick a winner before marking the item as delivered")
@@ -875,11 +1473,12 @@ function WL.Deliver(entry, name, silent)
     if not silent then
         WL.Print("Delivered: " .. entry.link .. " -> " .. name)
     end
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
 end
 
 function WL.Reopen(entry)
-    if not entry then return end
+    if not entry or WL.IsViewer() then return end
     if entry.state == "rolling" then WL.CancelRoll(entry, true) end
     entry.state = "open"
     entry.winner = nil
@@ -891,12 +1490,18 @@ function WL.Reopen(entry)
     entry.rollTie = false
     entry.allowed = nil
     WL.Print("Reopened: " .. entry.link)
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
 end
 
 function WL.ClearHistory()
+    if WL.IsViewer() then
+        WL.Print("Only the master looter can clear history")
+        return
+    end
     WL.db.history = {}
     WL.Print("History cleared")
+    if WL.MarkSyncDirty then WL.MarkSyncDirty() end
     WL.RefreshUI()
 end
 
@@ -906,12 +1511,14 @@ end
 local trade = {}
 
 local function onTradeShow()
+    if WL.IsViewer() then return end
     local recipiente = _G["TradeFrameRecipientNameText"]
     trade.target = UnitName("NPC") or (recipiente and recipiente.GetText and recipiente:GetText()) or UnitName("target")
     trade.items = nil
 end
 
 local function onTradeAccept(a1, a2)
+    if WL.IsViewer() then return end
     if a1 == 1 and a2 == 1 then
         trade.items = {}
         for i = 1, 6 do
@@ -922,6 +1529,7 @@ local function onTradeAccept(a1, a2)
 end
 
 local function onTradeComplete()
+    if WL.IsViewer() then return end
     if not trade.items or not trade.target then
         trade.items = nil
         return
@@ -937,7 +1545,7 @@ local function onTradeComplete()
 end
 
 local function onChatLoot(text)
-    if not text then return end
+    if not text or WL.IsViewer() then return end
     local pat = getLootPattern()
     if not pat then return end
     local who, link = text:match(pat)
@@ -975,6 +1583,16 @@ ev:SetScript("OnEvent", function(self, event, ...)
     if event == "ADDON_LOADED" then
         if a1 == "WarmemeLoot" then
             WL.InitDB()
+            WL.syncEpoch = tostring(floor(time())) .. "-" .. tostring(math.random(1000, 9999))
+            WL.syncRev = 0
+            WL.syncDirty = false
+            WL.syncQueue = nil
+            WL.syncIn = nil
+            WL.remote = nil
+            WL.syncNextReq = nil
+            WL.syncLastReq = 0
+            WL.syncNextHeartbeat = 0
+            WL.syncLastReply = 0
             self:RegisterEvent("LOOT_OPENED")
             self:RegisterEvent("CHAT_MSG_SYSTEM")
             self:RegisterEvent("CHAT_MSG_LOOT")
@@ -987,6 +1605,10 @@ ev:SetScript("OnEvent", function(self, event, ...)
             self:RegisterEvent("CHAT_MSG_RAID_LEADER")
             self:RegisterEvent("CHAT_MSG_PARTY")
             self:RegisterEvent("CHAT_MSG_PARTY_LEADER")
+            self:RegisterEvent("GROUP_ROSTER_UPDATE")
+            self:RegisterEvent("PARTY_MEMBERS_CHANGED")
+            self:RegisterEvent("PLAYER_ENTERING_WORLD")
+            self:RegisterEvent("PARTY_LOOT_METHOD_CHANGED")
             pcall(RegisterAddonMessagePrefix, "WarmemeLoot")
             if WL.CreateMinimapButton then WL.CreateMinimapButton() end
             WL.Print("loaded. Use /wl to open the panel.")
@@ -1011,16 +1633,25 @@ ev:SetScript("OnEvent", function(self, event, ...)
         if spec and event == "CHAT_MSG_WHISPER" then
             SendChatMessage("MS saved: " .. spec.nombre .. " (" .. spec.rol .. "). Thanks.", "WHISPER", nil, WL.CleanName(a2))
         end
+    elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED"
+        or event == "PLAYER_ENTERING_WORLD" or event == "PARTY_LOOT_METHOD_CHANGED" then
+        if WL.OnGroupChanged then WL.OnGroupChanged() end
     end
 end)
 
 local tickAcc = 0
+local syncAcc = 0
 ev:SetScript("OnUpdate", function(self, elapsed)
     local db = WL.db
     if not db then return end
     local entry = WL.activeRoll
     if entry and entry.state == "rolling" and entry.rollDeadline and time() >= entry.rollDeadline then
         WL.ResolveRoll(entry)
+    end
+    syncAcc = syncAcc + (elapsed or 0)
+    if syncAcc >= 0.05 then
+        syncAcc = 0
+        if WL.UpdateSync then WL.UpdateSync() end
     end
     tickAcc = tickAcc + (elapsed or 0)
     if tickAcc >= 0.25 then
@@ -1048,6 +1679,8 @@ local function printHelp()
         "  /wl myms - open your MS selector",
         "  /wl requirems on|off - ignore MS rolls with no MS declared",
         "  /wl history clear - clear delivery history",
+        "  Viewers: if you are not the master looter, the panel is read-only and",
+        "  shows the drops, rolls, winners and deliveries shared by the ML (addon required).",
         "  /wl help - this help",
     }
     for _, l in ipairs(lineas) do WL.Print(l) end
@@ -1075,10 +1708,11 @@ SlashCmdList["WARMEMELOOT"] = function(msg)
             WL.AddItem(rest)
         end
     elseif cmd == "list" or cmd == "listar" then
-        if #WL.db.pending == 0 then
+        local pending = WL.GetVisiblePending()
+        if #pending == 0 then
             WL.Print("No pending items")
         else
-            for i, e in ipairs(WL.db.pending) do
+            for i, e in ipairs(pending) do
                 local estado = e.state == "won" and ("winner: " .. tostring(e.winner)) or (e.state == "rolling" and "rolling" or "pending")
                 WL.Print(string.format("%d) %s · %s · %s", i, e.name, e.boss or "?", estado))
             end
@@ -1146,7 +1780,7 @@ SlashCmdList["WARMEMELOOT"] = function(msg)
         if string.lower(rest) == "clear" or string.lower(rest) == "limpiar" then
             WL.ClearHistory()
         else
-            WL.Print("Deliveries in history: " .. #WL.db.history .. ". Usage: /wl history clear")
+            WL.Print("Deliveries in history: " .. #WL.GetVisibleHistory() .. ". Usage: /wl history clear")
         end
     elseif cmd == "help" or cmd == "ayuda" or cmd == "?" then
         printHelp()

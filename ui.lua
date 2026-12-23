@@ -119,9 +119,15 @@ function UI.Create()
     local title = makeLabel(f, "GameFontNormalLarge", "WarmemeLoot")
     title:SetPoint("TOPLEFT", 24, -14)
     setColor(title, COLOR_TITLE)
-    local subtitle = makeLabel(f, "GameFontHighlightSmall", "Boss loot manager for master looter · hand it out at the end of the raid")
+    local subtitle = makeLabel(f, "GameFontHighlightSmall", "Boss loot manager · viewers see drops, rolls and winners live")
     subtitle:SetPoint("TOPLEFT", 24, -34)
     setColor(subtitle, COLOR_SUAVE)
+
+    UI.modeBadge = makeLabel(f, "GameFontNormalSmall", "")
+    UI.modeBadge:SetPoint("TOPRIGHT", -38, -19)
+    UI.modeBadge:SetWidth(330)
+    UI.modeBadge:SetHeight(14)
+    UI.modeBadge:SetJustifyH("RIGHT")
 
     -- Pestanas
     UI.tab = "pending"
@@ -312,6 +318,7 @@ function UI.Create()
     UI.msInfo:SetJustifyH("LEFT")
     UI.msInfo:SetJustifyV("TOP")
     local btnAsk = makeButton(msPanel, "Ask group for MS", 200, 26)
+    UI.btnAskGroupMS = btnAsk
     btnAsk:SetPoint("BOTTOMLEFT", 16, 48)
     btnAsk:SetScript("OnClick", function() WL.AskMS() end)
     local btnMy = makeButton(msPanel, "Set my MS", 130, 26)
@@ -403,6 +410,10 @@ function UI.EnsureRows(n)
                 UI.selected = self.entry
                 UI.Refresh()
             elseif UI.tab == "ms" and self.entry then
+                if WL.IsViewer() and WL.PlayerKey(self.entry.name) ~= WL.PlayerKey(WL.Me()) then
+                    WL.Print("Only the master looter can change other players' MS")
+                    return
+                end
                 UI.ShowSpecMenuFor(self.entry.name, self.entry.class, self)
             end
         end)
@@ -459,22 +470,59 @@ function UI.EnsureRows(n)
     end
 end
 
+function UI.InList(entry, list)
+    if not entry or not list then return false end
+    for i = 1, #list do
+        if list[i] == entry then return true end
+    end
+    return false
+end
+
 function UI.Refresh()
     local db = WL.db
     if not db or not UI.frame then return end
-    local pending = db.pending
+    local viewer = WL.IsViewer()
+    local ml = WL.LootMasterName()
+    local pending = WL.GetVisiblePending()
+    local history = WL.GetVisibleHistory()
     local roster = WL.GetRoster()
+
+    -- Indicador de modo y estado de la sincronizacion
+    if UI.modeBadge then
+        if viewer then
+            if WL.remote and WL.remote.ml then
+                UI.modeBadge:SetText("VIEWER · synced with " .. WL.CleanName(WL.remote.ml))
+                UI.modeBadge:SetTextColor(COLOR_INFO[1], COLOR_INFO[2], COLOR_INFO[3])
+            elseif ml then
+                UI.modeBadge:SetText("VIEWER · waiting for " .. WL.CleanName(ml) .. "...")
+                UI.modeBadge:SetTextColor(COLOR_WARN[1], COLOR_WARN[2], COLOR_WARN[3])
+            else
+                UI.modeBadge:SetText("VIEWER · no master looter")
+                UI.modeBadge:SetTextColor(COLOR_BAD[1], COLOR_BAD[2], COLOR_BAD[3])
+            end
+        else
+            UI.modeBadge:SetText("MASTER LOOTER")
+            UI.modeBadge:SetTextColor(COLOR_OK[1], COLOR_OK[2], COLOR_OK[3])
+        end
+    end
+
+    -- Los observadores no pueden gestionar el botin: solo ver y consultar su MS
+    if UI.btnAdd then if viewer then UI.btnAdd:Disable() else UI.btnAdd:Enable() end end
+    if UI.btnAskMS then if viewer then UI.btnAskMS:Disable() else UI.btnAskMS:Enable() end end
+    if UI.btnAskGroupMS then if viewer then UI.btnAskGroupMS:Disable() else UI.btnAskGroupMS:Enable() end end
+    if UI.btnClearHist then if viewer then UI.btnClearHist:Disable() else UI.btnClearHist:Enable() end end
+
     local conMS = 0
     for _, p in ipairs(roster) do
         if WL.GetPlayerMS(p.name) then conMS = conMS + 1 end
     end
     UI.tabPend:SetText(string.format("Pending (%d)", #pending))
-    UI.tabHist:SetText(string.format("History (%d)", #db.history))
+    UI.tabHist:SetText(string.format("History (%d)", #history))
     UI.tabMS:SetText(string.format("MS (%d/%d)", conMS, #roster))
 
     local list
     if UI.tab == "history" then
-        list = db.history
+        list = history
     elseif UI.tab == "ms" then
         list = roster
     else
@@ -542,7 +590,19 @@ function UI.Refresh()
     UI.content:SetHeight(math.max(1, count * ROW_H))
 
     if UI.tab == "pending" then
-        if UI.selected and not WL.FindPendingEntry(UI.selected) then UI.selected = nil end
+        if UI.selected and not UI.InList(UI.selected, pending) then
+            -- Tras un snapshot remoto las entradas son tablas nuevas: conserva
+            -- la seleccion por id + jefe si el objeto sigue pendiente.
+            local match
+            for i = 1, #pending do
+                local cand = pending[i]
+                if cand.id == UI.selected.id and (cand.boss or "") == (UI.selected.boss or "") then
+                    match = cand
+                    break
+                end
+            end
+            UI.selected = match
+        end
         if not UI.selected then UI.selected = pending[1] end
         UI.detail:Show()
         UI.histPanel:Hide()
@@ -553,7 +613,11 @@ function UI.Refresh()
         UI.detail:Hide()
         UI.histPanel:Show()
         UI.msPanel:Hide()
-        UI.histInfo:SetText(string.format("Saved deliveries: %d\n\nHover an item in the list to see who received it, the boss and the date.\n\nUse the Clear history button below to wipe the history.", #db.history))
+        if viewer then
+            UI.histInfo:SetText(string.format("Synced deliveries: %d\n\nHover an item in the list to see who received it, the boss and the date.\n\nHistory is sent by the master looter (%s).", #history, WL.CleanName(WL.remote and WL.remote.ml or "?")))
+        else
+            UI.histInfo:SetText(string.format("Saved deliveries: %d\n\nHover an item in the list to see who received it, the boss and the date.\n\nUse the Clear history button below to wipe the history.", #history))
+        end
     else
         UI.selected = nil
         UI.detail:Hide()
@@ -569,20 +633,42 @@ function UI.Refresh()
         else
             texto = texto .. "Missing: " .. table.concat(faltan, ", ") .. "\n\n"
         end
-        texto = texto .. "Press \"Ask MS\" so the group answers in chat: they can whisper you \"ms <spec>\" or type it in raid/party chat (e.g. ms fury).\n\nYou can also click a player in the list to set their MS manually."
+        if viewer then
+            texto = texto .. "The master looter asks the group for MS. You can set your own MS with \"Set my MS\" (or click your name); it is sent to the master looter automatically."
+        else
+            texto = texto .. "Press \"Ask MS\" so the group answers in chat: they can whisper you \"ms <spec>\" or type it in raid/party chat (e.g. ms fury).\n\nYou can also click a player in the list to set their MS manually."
+        end
         UI.msInfo:SetText(texto)
     end
 
-    UI.summary:SetText(string.format("Pending: %d  ·  Delivered: %d", #pending, #db.history))
+    if viewer then
+        UI.summary:SetText(string.format("Viewer · Pending: %d  ·  Delivered: %d", #pending, #history))
+    else
+        UI.summary:SetText(string.format("Pending: %d  ·  Delivered: %d", #pending, #history))
+    end
     if UI.optionsPanel and UI.optionsPanel:IsShown() then UI.RefreshOptions() end
 end
 
 function UI.RefreshDetail()
     local e = UI.selected
+    local viewer = WL.IsViewer()
     if not e then
         UI.detailIcon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
         UI.detailTitle:SetText("No pending items")
-        UI.detailMeta:SetText("Open each boss as master looter to capture the loot, or add one with /wl add")
+        local meta
+        if viewer then
+            local ml = WL.LootMasterName()
+            if not ml then
+                meta = "Loot method is not Master Looter: there is no master looter to sync from."
+            elseif not WL.remote then
+                meta = "Waiting for " .. WL.CleanName(ml) .. " (master looter) to share loot data..."
+            else
+                meta = "The master looter (" .. WL.CleanName(WL.remote.ml or ml) .. ") has no pending items."
+            end
+        else
+            meta = "Open each boss as master looter to capture the loot, or add one with /wl add"
+        end
+        UI.detailMeta:SetText(meta)
         UI.detailTrade:SetText("")
         UI.detailStatus:SetText("")
         for i = 1, #UI.rollLines do UI.rollLines[i]:SetText("") end
@@ -610,14 +696,25 @@ function UI.RefreshDetail()
     local function enable(btn, on)
         if on then btn:Enable() else btn:Disable() end
     end
-    enable(UI.btnMS, not rolling and not won)
-    enable(UI.btnOS, not rolling and not won)
-    enable(UI.btnFree, not rolling and not won)
-    enable(UI.btnCancel, rolling)
-    enable(UI.btnResolve, rolling)
-    enable(UI.btnAssign, true)
-    enable(UI.btnDeliver, won and e.winner ~= nil)
-    enable(UI.btnReopen, rolling or won)
+    if viewer then
+        enable(UI.btnMS, false)
+        enable(UI.btnOS, false)
+        enable(UI.btnFree, false)
+        enable(UI.btnCancel, false)
+        enable(UI.btnResolve, false)
+        enable(UI.btnAssign, false)
+        enable(UI.btnDeliver, false)
+        enable(UI.btnReopen, false)
+    else
+        enable(UI.btnMS, not rolling and not won)
+        enable(UI.btnOS, not rolling and not won)
+        enable(UI.btnFree, not rolling and not won)
+        enable(UI.btnCancel, rolling)
+        enable(UI.btnResolve, rolling)
+        enable(UI.btnAssign, true)
+        enable(UI.btnDeliver, won and e.winner ~= nil)
+        enable(UI.btnReopen, rolling or won)
+    end
 
     for i = 1, #UI.rollLines do UI.rollLines[i]:SetText("") end
 
@@ -628,7 +725,7 @@ function UI.RefreshDetail()
         setColor(UI.detailStatus, COLOR_INFO)
         local list = WL.SortedRolls(e)
         if #list == 0 then
-            UI.rollLines[1]:SetText(e.allowed and "Tie: waiting for new rolls..." or "Waiting for group /roll...")
+            UI.rollLines[1]:SetText((e.allowed or e.rollTie) and "Tie: waiting for new rolls..." or "Waiting for group /roll...")
             UI.rollLines[1]:SetTextColor(COLOR_SUAVE[1], COLOR_SUAVE[2], COLOR_SUAVE[3])
         else
             for i = 1, math.min(#list, #UI.rollLines) do
@@ -659,15 +756,23 @@ function UI.RefreshDetail()
     else
         UI.detailStatus:SetText("Pending distribution")
         setColor(UI.detailStatus, COLOR_TITLE)
-        local ayuda = {
-            "1) Start an MS, OS or free roll whenever you want.",
-            "2) Group /roll messages are collected automatically.",
-            "3) When the timer ends it resolves (ties get their own round).",
-            "4) Hand over the item and mark it delivered for the history.",
-        }
-        for i, texto in ipairs(ayuda) do
-            UI.rollLines[i]:SetText(texto)
-            UI.rollLines[i]:SetTextColor(COLOR_SUAVE[1], COLOR_SUAVE[2], COLOR_SUAVE[3])
+        if viewer then
+            UI.rollLines[1]:SetText("Waiting for the master looter to start a roll.")
+            UI.rollLines[2]:SetText("Rolls and the winner will appear here automatically.")
+            for i = 1, 2 do
+                UI.rollLines[i]:SetTextColor(COLOR_SUAVE[1], COLOR_SUAVE[2], COLOR_SUAVE[3])
+            end
+        else
+            local ayuda = {
+                "1) Start an MS, OS or free roll whenever you want.",
+                "2) Group /roll messages are collected automatically.",
+                "3) When the timer ends it resolves (ties get their own round).",
+                "4) Hand over the item and mark it delivered for the history.",
+            }
+            for i, texto in ipairs(ayuda) do
+                UI.rollLines[i]:SetText(texto)
+                UI.rollLines[i]:SetTextColor(COLOR_SUAVE[1], COLOR_SUAVE[2], COLOR_SUAVE[3])
+            end
         end
     end
 end
@@ -750,7 +855,13 @@ function UI.ShowSpecMenuFor(name, classToken, anchor)
         if actual and actual.specId == spec.id then texto = texto .. "  (*)" end
         menu[#menu + 1] = {
             text = texto,
-            func = function() WL.SetPlayerMS(name, classToken, spec) end,
+            func = function()
+                if WL.PlayerKey(name) == WL.PlayerKey(WL.Me()) then
+                    WL.SetMyMS(spec)
+                else
+                    WL.SetPlayerMS(name, classToken, spec)
+                end
+            end,
         }
     end
     menu[#menu + 1] = { text = " ", disabled = true }
@@ -1184,6 +1295,7 @@ function WL.Toggle()
     if UI.frame:IsShown() then
         UI.frame:Hide()
     else
+        if WL.IsViewer() and WL.RequestRemoteSync then WL.RequestRemoteSync(0.1) end
         UI.Refresh()
         UI.frame:Show()
     end
